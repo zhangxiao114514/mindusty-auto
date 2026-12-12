@@ -1,0 +1,43 @@
+plugins {
+    id 'java'
+}
+
+group = 'com.example.mindustry'
+version = '1.0.0'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+}
+
+repositories {
+    mavenCentral()
+}
+
+// 把 Mindustry 核心库（从桌面版发布包提取的 core-*.jar / game-core.jar）放入 libs/
+// 该 jar 仅用于编译，版权归 Mindustry 原作者所有，不随本项目分发。
+dependencies {
+    compileOnly files('libs/mindustry-core.jar')
+    runtimeOnly files('libs/mindustry-core.jar')
+}
+
+jar {
+    manifest {
+        attributes 'Main-Class': 'com.example.mindustry.autoplan.AutoPlannerMod'
+    }
+    // 避免多个 jar 中 META-INF 签名条目冲突（Mindustry Mod 通常不签名）
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from {
+        configurations.compileOnly.collect {
+            it.isDirectory() ? it : zipTree(it)
+        }
+    }
+}
+
+sourceSets {
+    main {
+        resources {
+            srcDirs 'src/main/resources'
+        }
+    }
+}

@@ -1,0 +1,9 @@
+out/
+build/
+.gradle/
+*.jar
+!libs/.gitkeep
+.idea/
+*.iml
+.DS_Store
+*.class

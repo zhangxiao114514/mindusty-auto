@@ -1,0 +1,10 @@
+{
+  "name": "AutoPlanner",
+  "id": "com.example.mindustry.autoplan",
+  "version": "1.0.0",
+  "description": "Mindustry 自动建造规划器：选区、蓝图、幽灵预览、自动建造队列",
+  "main": "com.example.mindustry.autoplan.AutoPlannerMod",
+  "load-pre": false,
+  "client-side": true,
+  "server-side": false
+}

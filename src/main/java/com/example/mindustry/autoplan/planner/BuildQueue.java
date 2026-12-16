@@ -18,6 +18,7 @@ import java.util.Set;
 
 /**
  * 自动建造队列：持有待建造项，每帧尝试直接放置或派遣最近的同阵营单元建造。
+ * 支持分阶段建造（BuildPhases）。
  *
  * 版本敏感 API：
  * - Vars.world.units 遍历方式
@@ -35,6 +36,10 @@ public class BuildQueue {
     private final Deque<BuildPlan> queue = new LinkedList<BuildPlan>();
     private final Set<String> placed = new HashSet<String>(); // 已入队的坐标 "x,y"
     private volatile boolean running = false;
+
+    // 分阶段建造支持
+    private BuildPhases buildPhases = null;
+    private boolean phaseMode = false;
 
     public BuildQueue(Planner planner) {
         this.planner = planner;
@@ -78,6 +83,38 @@ public class BuildQueue {
     }
 
     /**
+     * 分阶段建造：按优先级分组，每个阶段完成后自动进入下一阶段。
+     * 需在 start() 前调用。
+     */
+    public synchronized void planPhased(Tile anchor, Blueprint blueprint) {
+        if (anchor == null || blueprint == null) {
+            return;
+        }
+        phaseMode = true;
+        buildPhases = new BuildPhases(planner.splitIntoPhases(blueprint, anchor));
+        // 只把第一阶段加入队列
+        loadPhase(0);
+    }
+
+    private void loadPhase(int phaseIdx) {
+        if (buildPhases == null || phaseIdx >= buildPhases.totalPhases()) {
+            return;
+        }
+        List<BuildPlan> plans = buildPhases.getCurrentPhasePlans();
+        for (BuildPlan p : plans) {
+            String k = p.x + "," + p.y;
+            if (placed.contains(k)) {
+                continue;
+            }
+            queue.addLast(p);
+            placed.add(k);
+            planner.markPending(p.x, p.y);
+        }
+        System.out.println("[AutoPlanner] 加载阶段 " + (phaseIdx + 1) + "/" + buildPhases.totalPhases()
+                + ": " + buildPhases.phaseDescription(phaseIdx));
+    }
+
+    /**
      * 直接追加若干建造计划（用于导入蓝图等场景）。
      */
     public synchronized void plan(List<BuildPlan> plans) {
@@ -106,6 +143,8 @@ public class BuildQueue {
         queue.clear();
         placed.clear();
         planner.clearAllPending();
+        phaseMode = false;
+        buildPhases = null;
     }
 
     public synchronized int size() {
@@ -120,6 +159,14 @@ public class BuildQueue {
         return queue.peek();
     }
 
+    public boolean isPhaseMode() {
+        return phaseMode;
+    }
+
+    public BuildPhases getBuildPhases() {
+        return buildPhases;
+    }
+
     /**
      * 取出当前快照，供幽灵预览渲染使用。
      */
@@ -130,6 +177,7 @@ public class BuildQueue {
     /**
      * 每帧由 Mod.update() 调用。
      * 逻辑：优先直接放置（单机/创造服/调试模式下可用），否则派遣最近的可建造单元。
+     * 分阶段模式下，当前阶段完成后自动加载下一阶段。
      */
     public void update() {
         if (!running) {
@@ -185,6 +233,20 @@ public class BuildQueue {
 
             // 暂无可用单元，下一帧再试
             return;
+        }
+
+        // 队列为空，检查是否需要加载下一阶段
+        if (phaseMode && buildPhases != null) {
+            if (buildPhases.hasNextPhase()) {
+                buildPhases.nextPhase();
+                loadPhase(buildPhases.currentPhase());
+            } else {
+                // 所有阶段完成
+                phaseMode = false;
+                buildPhases = null;
+                running = false;
+                System.out.println("[AutoPlanner] 所有建造阶段已完成！");
+            }
         }
     }
 

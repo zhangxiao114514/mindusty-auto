@@ -1,6 +1,7 @@
 package com.example.mindustry.autoplan;
 
 import com.example.mindustry.autoplan.input.PlanTool;
+import com.example.mindustry.autoplan.io.BlueprintShare;
 import com.example.mindustry.autoplan.io.ConfigIO;
 import com.example.mindustry.autoplan.io.LayoutIO;
 import com.example.mindustry.autoplan.planner.Blueprint;
@@ -28,7 +29,7 @@ import mindustry.mod.Mod;
  */
 public class AutoPlannerMod extends Mod {
     public static final String MOD_ID = "autoplan";
-    public static final String VERSION = "1.2.0";
+    public static final String VERSION = "1.3.0";
 
     private final Planner planner = new Planner();
     private final BuildQueue buildQueue = new BuildQueue(planner);
@@ -172,6 +173,7 @@ public class AutoPlannerMod extends Mod {
                 break;
             case "build":
                 buildQueue.start();
+                planTool.startStats();
                 msg("§a已开始自动建造，队列中 " + buildQueue.size() + " 项");
                 break;
             case "queue":
@@ -242,6 +244,98 @@ public class AutoPlannerMod extends Mod {
                 } catch (NumberFormatException e) {
                     msg("§c颜色值必须为 0.0-1.0 的数字");
                 }
+                break;
+            // ===== v1.3.0 新增 =====
+            // 蓝图分享
+            case "share":
+                if (args.length < 2) {
+                    msg("用法: /ap share <蓝图名称>");
+                    return;
+                }
+                planTool.shareBlueprint(args[1]);
+                break;
+            case "importshare":
+                if (args.length < 2) {
+                    msg("用法: /ap importshare <分享码>");
+                    return;
+                }
+                // 合并剩余参数作为分享码（可能包含特殊字符）
+                StringBuilder shareCode = new StringBuilder();
+                for (int i = 1; i < args.length; i++) {
+                    if (i > 1) shareCode.append(" ");
+                    shareCode.append(args[i]);
+                }
+                planTool.importShare(shareCode.toString());
+                break;
+            // 自动升级/维修
+            case "scanupgrade":
+                planTool.scanUpgrade();
+                break;
+            case "applyupgrade":
+                planTool.applyUpgrade();
+                break;
+            case "repairthreshold":
+                if (args.length < 2) {
+                    msg("用法: /ap repairthreshold <0.0-1.0> (如 0.5 表示 50%)");
+                    return;
+                }
+                try {
+                    float threshold = Float.parseFloat(args[1]);
+                    planTool.setRepairThreshold(threshold);
+                } catch (NumberFormatException e) {
+                    msg("§c阈值必须为 0.0-1.0 的数字");
+                }
+                break;
+            // 建造模拟
+            case "simulate":
+            case "sim":
+                if (args.length < 2) {
+                    msg("用法: /ap simulate <蓝图名称>");
+                    return;
+                }
+                planTool.simulateBuild(args[1]);
+                break;
+            // 模板库
+            case "templates":
+            case "templatelist":
+                planTool.listTemplates();
+                break;
+            case "template":
+                if (args.length < 2) {
+                    msg("用法: /ap template <模板名称>");
+                    msg("用 /ap templates 查看可用模板");
+                    return;
+                }
+                planTool.generateTemplate(args[1]);
+                break;
+            // 建造统计
+            case "stats":
+                planTool.showStats();
+                break;
+            case "statsreset":
+                planTool.resetStats();
+                break;
+            // 逻辑导出
+            case "exportlogic":
+                if (args.length < 2) {
+                    msg("用法: /ap exportlogic <蓝图名称>");
+                    return;
+                }
+                planTool.exportLogic(args[1]);
+                break;
+            case "exportlogicfull":
+                if (args.length < 2) {
+                    msg("用法: /ap exportlogicfull <蓝图名称>");
+                    return;
+                }
+                planTool.exportLogicFull(args[1]);
+                break;
+            case "exportreadable":
+                if (args.length < 2) {
+                    msg("用法: /ap exportreadable <蓝图名称>");
+                    return;
+                }
+                planTool.exportReadable(args[1]);
                 break;
             default:
                 msg("§c未知子指令，输入 /ap help 查看帮助");
@@ -361,6 +455,27 @@ public class AutoPlannerMod extends Mod {
         msg("§e=== 配置 ===");
         msg("/ap config           - 显示当前配置");
         msg("/ap ghostcolor <r> <g> <b> <a> - 设置幽灵颜色 (0.0-1.0)");
+        msg("");
+        msg("§e=== v1.3.0 新增 ===");
+        msg("§d--- 蓝图分享 ---");
+        msg("/ap share <名>        - 生成分享码(Base64)");
+        msg("/ap importshare <码>  - 从分享码导入");
+        msg("§d--- 自动升级/维修 ---");
+        msg("/ap scanupgrade       - 扫描选区可升级/维修建筑");
+        msg("/ap applyupgrade      - 执行升级/维修计划");
+        msg("/ap repairthreshold <值> - 设置维修血量阈值(0.0-1.0)");
+        msg("§d--- 建造模拟 ---");
+        msg("/ap simulate <名>     - 预估建造时间/资源/瓶颈");
+        msg("§d--- 模板库 ---");
+        msg("/ap templates         - 列出预设模板");
+        msg("/ap template <名>     - 生成模板到选区中心");
+        msg("§d--- 建造统计 ---");
+        msg("/ap stats             - 显示建造统计摘要");
+        msg("/ap statsreset        - 重置统计");
+        msg("§d--- 逻辑导出 ---");
+        msg("/ap exportlogic <名>      - 导出建造逻辑代码");
+        msg("/ap exportlogicfull <名>  - 导出完整逻辑程序");
+        msg("/ap exportreadable <名>   - 导出可读文本");
     }
 
     private void msg(String text) {

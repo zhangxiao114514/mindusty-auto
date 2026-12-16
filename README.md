@@ -50,6 +50,46 @@ Mindustry 的 Java Mod，在地图上设定选区、保存/加载建筑蓝图、
 | `/ap config` | 显示当前配置 |
 | `/ap ghostcolor <r> <g> <b> <a>` | 设置幽灵预览颜色 (0.0-1.0) |
 
+**v1.3.0 新增功能**
+
+**蓝图分享（跨存档/多人传递）**
+| 指令 | 说明 |
+|------|------|
+| `/ap share <名称>` | 生成 Base64 压缩分享码（聊天可发送） |
+| `/ap importshare <分享码>` | 从分享码导入蓝图 |
+
+**自动升级/维修**
+| 指令 | 说明 |
+|------|------|
+| `/ap scanupgrade` | 扫描选区：检测可升级建筑(铜墙→钛墙等)、损坏建筑 |
+| `/ap applyupgrade` | 执行升级/维修计划 |
+| `/ap repairthreshold <0.0-1.0>` | 设置维修触发血量阈值（默认 0.5 = 50%） |
+
+**建造模拟预览**
+| 指令 | 说明 |
+|------|------|
+| `/ap simulate <名称>` | 预估建造时间、资源消耗曲线、并行度、瓶颈分析 |
+
+**模板库（预设常见布局）**
+| 指令 | 说明 |
+|------|------|
+| `/ap templates` | 列出预设模板 |
+| `/ap template <名称>` | 生成模板到选区中心 |
+| 内置模板 | core-defense(核心防御圈)、resource-line(资源线)、power-array(发电阵列)、basic-factory(基础生产线)、turret-wall(炮塔墙)、unit-factories(工厂群)、phase-array(相位阵列) |
+
+**建造统计追踪**
+| 指令 | 说明 |
+|------|------|
+| `/ap stats` | 显示建造统计：成功率、耗时、方块分布、资源消耗、单元贡献 |
+| `/ap statsreset` | 重置统计 |
+
+**逻辑处理器导出**
+| 指令 | 说明 |
+|------|------|
+| `/ap exportlogic <名称>` | 导出建造指令序列（用于逻辑处理器） |
+| `/ap exportlogicfull <名称>` | 导出完整逻辑程序（含循环、变量、条件） |
+| `/ap exportreadable <名称>` | 导出可读文本文档 |
+
 - 幽灵预览：计划建造的位置会以半透明方块在地图上显示（颜色可配置）
 - 蓝图持久化：保存到 `~/.mindustry/mods/autoplan/blueprints/<名称>.json`
 - Schematic 文件：`~/.mindustry/mods/autoplan/schematics/<名称>.msch`
@@ -60,6 +100,11 @@ Mindustry 的 Java Mod，在地图上设定选区、保存/加载建筑蓝图、
 - 智能建造顺序优化，减少依赖冲突
 - 仅派遣具备构造能力的同阵营单元
 - 分阶段建造：按功能优先级自动分组，逐阶段完成
+- 蓝图分享：Base64+GZIP 压缩，适配聊天长度限制
+- 自动升级：内置 30+ 升级路径（墙、炮塔、传送带、发电、钻机、工厂等）
+- 维修模式：血量低于阈值自动加入维修队列
+- 模拟预估：并行度分析、资源时间线、瓶颈提示
+- 逻辑导出：生成可直接在逻辑处理器运行的代码
 
 ## 项目结构
 
@@ -72,19 +117,25 @@ mindustry-autoplan/
 ├── src/main/resources/mod.json   # Mod 元数据
 ├── src/main/java/com/example/mindustry/autoplan/
 │   ├── AutoPlannerMod.java   # Mod 入口：注册指令、事件监听
-│   ├── input/PlanTool.java   # 选区与蓝图保存/加载/应用、填充工具、资源检查
+│   ├── input/PlanTool.java   # 选区与蓝图保存/加载/应用、填充工具、资源检查、分享、升级、模拟、模板、统计、逻辑导出
 │   ├── planner/
 │   │   ├── Planner.java      # 蓝图注册表、方块解析、造价计算、待建标记、分阶段拆分
 │   │   ├── Blueprint.java    # 蓝图数据结构（相对坐标条目）
 │   │   ├── BuildPlan.java    # 单项建造计划
 │   │   ├── BuildQueue.java   # 建造队列：直接放置 / 派遣单元、分阶段支持
 │   │   ├── BuildPhases.java  # 分阶段建造状态管理
+│   │   ├── BuildSimulation.java # 建造模拟预览
+│   │   ├── BuildStats.java   # 建造统计追踪
+│   │   ├── AutoUpgrade.java  # 自动升级/维修扫描
+│   │   ├── TemplateLibrary.java # 模板库
 │   │   └── Region.java       # 矩形选区
 │   ├── render/GhostRenderer.java # 幽灵预览渲染
 │   └── io/
 │       ├── LayoutIO.java     # 蓝图的轻量 JSON 读写
 │       ├── SchematicIO.java  # 原版 .msch 格式导入导出
-│       └── ConfigIO.json     # 配置文件管理
+│       ├── ConfigIO.java     # 配置文件管理
+│       ├── BlueprintShare.java # 蓝图分享编码 (Base64+GZIP)
+│       └── LogicExport.java  # 逻辑处理器代码导出
 └── README.md
 ```
 
@@ -93,7 +144,7 @@ mindustry-autoplan/
 1. 安装 JDK 8+ 与 Gradle。
 2. 从 Mindustry 的桌面版发布包中取出核心库（如 `core-12x.jar` / `game-core.jar`，文件名随版本而定）放入 `mindustry-autoplan/libs/`（Mod 版权归 Anuken，此处仅供本地编译，不随源码分发）。
 3. `cd mindustry-autoplan && ./gradlew jar`（或先执行 `gradle wrapper` 生成 wrapper）。
-4. 将 `build/libs/mindustry-autoplan-1.2.0.jar` 复制到 Mindustry 的 `mods/` 目录，启动游戏即可在控制台使用 `/ap ...` 指令。
+4. 将 `build/libs/mindustry-autoplan-1.3.0.jar` 复制到 Mindustry 的 `mods/` 目录，启动游戏即可在控制台使用 `/ap ...` 指令。
 
 ## 使用流程示例
 
@@ -110,10 +161,18 @@ mindustry-autoplan/
 /ap optimize               # 优化建造顺序
 /ap fill rect copper-wall 2 2  # 选区内每隔2格放铜墙
 /ap fill circle turret 8 5       # 以中心为圆心放8个炮塔
+/ap share my-base          # 生成分享码发给队友
+/ap importshare APBP1:...  # 队友导入分享码
+/ap scanupgrade            # 扫描选区可升级/维修建筑
+/ap applyupgrade           # 执行升级/维修
+/ap simulate my-base       # 预估建造时间/资源
+/ap templates              # 查看预设模板
+/ap template core-defense  # 生成核心防御圈模板
 /ap build                  # 开始自动建造
 /ap queue                  # 查看剩余队列
 /ap phase                  # 查看分阶段进度
-/ap undo                   # 撤销上次选区操作
+/ap stats                  # 查看建造统计
+/ap exportlogic my-base    # 导出逻辑代码
 /ap config                 # 查看配置
 /ap ghostcolor 1 0 0 0.5   # 设置幽灵颜色为半透明红色
 ```

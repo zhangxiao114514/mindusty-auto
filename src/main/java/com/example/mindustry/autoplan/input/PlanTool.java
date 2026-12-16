@@ -1,17 +1,24 @@
 package com.example.mindustry.autoplan.input;
 
+import com.example.mindustry.autoplan.io.BlueprintShare;
 import com.example.mindustry.autoplan.io.ConfigIO;
 import com.example.mindustry.autoplan.io.LayoutIO;
+import com.example.mindustry.autoplan.io.LogicExport;
 import com.example.mindustry.autoplan.io.SchematicIO;
+import com.example.mindustry.autoplan.planner.AutoUpgrade;
 import com.example.mindustry.autoplan.planner.Blueprint;
 import com.example.mindustry.autoplan.planner.BuildPhases;
 import com.example.mindustry.autoplan.planner.BuildPlan;
 import com.example.mindustry.autoplan.planner.BuildQueue;
+import com.example.mindustry.autoplan.planner.BuildSimulation;
+import com.example.mindustry.autoplan.planner.BuildStats;
 import com.example.mindustry.autoplan.planner.Planner;
 import com.example.mindustry.autoplan.planner.Region;
+import com.example.mindustry.autoplan.planner.TemplateLibrary;
 
 import mindustry.Vars;
 import mindustry.content.Blocks;
+import mindustry.type.Block;
 import mindustry.type.Item;
 import mindustry.type.ItemStack;
 import mindustry.world.Tile;
@@ -24,7 +31,8 @@ import java.util.Map;
 /**
  * 规划工具：管理选区、蓝图的保存/加载/列出，并把蓝图排入建造队列。
  * 新增：旋转/镜像、造价预估、撤销重做、建造单元查看、Schematic 导入导出、
- * 图案填充、分阶段建造、资源检查模式、配置管理。
+ * 图案填充、分阶段建造、资源检查模式、配置管理、
+ * 蓝图分享、自动升级/维修、建造模拟、模板库、建造统计、逻辑导出。
  */
 public class PlanTool {
     private final Planner planner;
@@ -42,6 +50,12 @@ public class PlanTool {
     // 配置
     private ConfigIO config;
 
+    // 自动升级/维修
+    private AutoUpgrade autoUpgrade;
+
+    // 建造统计
+    private BuildStats buildStats;
+
     private static class SelectionState {
         final Integer x1, y1, x2, y2;
 
@@ -57,6 +71,8 @@ public class PlanTool {
         this.planner = planner;
         this.queue = queue;
         this.config = ConfigIO.load();
+        this.autoUpgrade = new AutoUpgrade(planner);
+        this.buildStats = new BuildStats();
     }
 
     public ConfigIO getConfig() {
@@ -69,6 +85,14 @@ public class PlanTool {
 
     public void saveConfig() {
         config.save();
+    }
+
+    public AutoUpgrade getAutoUpgrade() {
+        return autoUpgrade;
+    }
+
+    public BuildStats getBuildStats() {
+        return buildStats;
     }
 
     public void select(int x1, int y1, int x2, int y2) {
@@ -519,6 +543,274 @@ public class PlanTool {
         config.save();
         msg("幽灵颜色已设置: R=" + config.ghostR + " G=" + config.ghostG + " B=" + config.ghostB + " A=" + config.ghostA);
     }
+
+    // ==================== 蓝图分享 ====================
+
+    /**
+     * 生成蓝图分享码。
+     */
+    public void shareBlueprint(String name) {
+        Blueprint bp = planner.resolveBlueprint(name);
+        String code = BlueprintShare.encode(bp);
+        if (code == null) {
+            msg("生成分享码失败");
+            return;
+        }
+        msg("分享码: " + code);
+        msg("使用 /ap importshare <代码> 导入");
+    }
+
+    /**
+     * 从分享码导入蓝图。
+     */
+    public void importShare(String shareCode) {
+        Blueprint bp = BlueprintShare.decode(shareCode);
+        if (bp == null) {
+            msg("导入失败：无效的分享码");
+            return;
+        }
+        planner.register(bp);
+        msg("已从分享码导入蓝图: " + bp.name() + " (" + bp.size() + " 个方块)");
+    }
+
+    // ==================== 自动升级/维修 ====================
+
+    /**
+     * 扫描选区生成升级/维修计划。
+     */
+    public void scanUpgrade() {
+        if (!hasRegion()) {
+            msg("未设定选区，先用 /ap sel");
+            return;
+        }
+        Region region = getRegion();
+        AutoUpgrade.UpgradeResult result = autoUpgrade.scanRegion(region.x1, region.y1, region.x2, region.y2);
+        
+        if (result.total() == 0) {
+            msg("选区内无可升级/维修建筑");
+            return;
+        }
+        
+        msg("扫描结果: 升级 " + result.upgrades.size() + " 处，维修 " + result.repairs.size() + " 处");
+        
+        for (AutoUpgrade.UpgradeEntry u : result.upgrades) {
+            msg("  升级: (" + u.x + "," + u.y + ") " + u.currentId + " -> " + u.upgradedId);
+        }
+        for (AutoUpgrade.RepairEntry r : result.repairs) {
+            msg("  维修: (" + r.x + "," + r.y + ") " + r.blockId + " (" + (int)(r.getHealthRatio()*100) + "%)");
+        }
+        
+        // 生成建造计划但不自动入队，让用户确认
+        List<BuildPlan> plans = autoUpgrade.toBuildPlans(result);
+        msg("可用 /ap applyupgrade 执行以上计划");
+        // 临时存储
+        this.pendingUpgradePlans = plans;
+    }
+
+    /**
+     * 执行待处理的升级/维修计划。
+     */
+    public void applyUpgrade() {
+        if (pendingUpgradePlans == null || pendingUpgradePlans.isEmpty()) {
+            msg("无待执行升级计划，先用 /ap scanupgrade");
+            return;
+        }
+        queue.plan(pendingUpgradePlans);
+        msg("升级/维修计划已排入队列: " + pendingUpgradePlans.size() + " 项");
+        pendingUpgradePlans = null;
+    }
+
+    /**
+     * 设置维修血量阈值。
+     */
+    public void setRepairThreshold(float threshold) {
+        autoUpgrade.setRepairThreshold(threshold);
+        msg("维修阈值已设置: " + (int)(threshold * 100) + "%");
+    }
+
+    // ==================== 建造模拟 ====================
+
+    /**
+     * 模拟建造过程并显示预估。
+     */
+    public void simulateBuild(String name) {
+        Blueprint bp = planner.resolveBlueprint(name);
+        Region region = getRegion();
+        if (region == null) {
+            msg("未设定选区，无法模拟");
+            return;
+        }
+        TileAnchor anchor = region.centerTile();
+        if (anchor == null) {
+            msg("选区中心越界");
+            return;
+        }
+        
+        // 收集计划
+        List<BuildPlan> plans = new ArrayList<BuildPlan>();
+        for (Blueprint.Entry e : bp.entries()) {
+            int x = anchor.tile.x + e.dx;
+            int y = anchor.tile.y + e.dy;
+            plans.add(new BuildPlan(x, y, e.blockId, e.rotation));
+        }
+        
+        // 获取可用建造单元数
+        List<mindustry.entities.units.Unit> builders = planner.findConstructors(anchor.tile);
+        int builderCount = builders.size();
+        
+        // 获取当前资源
+        Map<Item, Long> resources = new HashMap<Item, Long>();
+        try {
+            mindustry.type.ItemStack[] items = Vars.player.team.core().items.all();
+            for (mindustry.type.ItemStack stack : items) {
+                if (stack != null && stack.item != null) {
+                    resources.put(stack.item, (long) stack.amount);
+                }
+            }
+        } catch (Throwable ignored) {}
+        
+        BuildSimulation sim = new BuildSimulation(plans, builderCount, 5.0); // 假设 5 格/秒
+        sim.setAvailableResources(resources);
+        BuildSimulation.SimulationResult result = sim.simulate(planner);
+        
+        msg("=== 建造模拟: " + name + " ===");
+        msg("总方块数: " + result.totalPlans);
+        msg("可用建造单元: " + builderCount);
+        msg("并行度: " + result.parallelism);
+        msg("预估耗时: " + result.getTimeString());
+        msg("资源充足: " + (result.resourcesSufficient ? "§a是" : "§c否"));
+        
+        if (!result.bottlenecks.isEmpty()) {
+            msg("瓶颈分析:");
+            for (String b : result.bottlenecks) {
+                msg("  - " + b);
+            }
+        }
+    }
+
+    // ==================== 模板库 ====================
+
+    /**
+     * 列出所有可用模板。
+     */
+    public void listTemplates() {
+        String[] names = TemplateLibrary.getNames();
+        if (names.length == 0) {
+            msg("暂无预设模板");
+            return;
+        }
+        msg("预设模板列表:");
+        for (String n : names) {
+            TemplateLibrary.Template t = TemplateLibrary.get(n);
+            msg("  " + t.id + ": " + t.name + " - " + t.description);
+        }
+        msg("使用 /ap template <名称> 生成");
+    }
+
+    /**
+     * 生成模板到选区中心。
+     */
+    public void generateTemplate(String name) {
+        TemplateLibrary.Template t = TemplateLibrary.get(name);
+        if (t == null) {
+            msg("未知模板: " + name + "，用 /ap templates 查看列表");
+            return;
+        }
+        if (!hasRegion()) {
+            msg("未设定选区，先用 /ap sel");
+            return;
+        }
+        Region region = getRegion();
+        TileAnchor anchor = region.centerTile();
+        if (anchor == null) {
+            msg("选区中心越界");
+            return;
+        }
+        
+        List<Blueprint.Entry> entries = t.generator.generate(anchor.tile.x, anchor.tile.y);
+        List<BuildPlan> plans = new ArrayList<BuildPlan>();
+        for (Blueprint.Entry e : entries) {
+            int x = anchor.tile.x + e.dx;
+            int y = anchor.tile.y + e.dy;
+            Tile tile = Vars.world.tile(x, y);
+            if (tile == null) continue;
+            if (tile.block != null && tile.block != mindustry.content.Blocks.air) continue;
+            plans.add(new BuildPlan(x, y, e.blockId, e.rotation));
+        }
+        
+        queue.plan(plans);
+        msg("模板 " + t.name + " 已生成: " + plans.size() + " 个方块");
+    }
+
+    // ==================== 建造统计 ====================
+
+    /**
+     * 开始统计新建造任务。
+     */
+    public void startStats() {
+        buildStats.start();
+        buildStats.recordPlanned(queue.size());
+        msg("建造统计已开始");
+    }
+
+    /**
+     * 显示建造统计摘要。
+     */
+    public void showStats() {
+        buildStats.printSummary();
+    }
+
+    /**
+     * 重置统计。
+     */
+    public void resetStats() {
+        buildStats = new BuildStats();
+        msg("统计已重置");
+    }
+
+    // ==================== 逻辑导出 ====================
+
+    /**
+     * 导出蓝图为逻辑处理器代码。
+     */
+    public void exportLogic(String name) {
+        Blueprint bp = planner.resolveBlueprint(name);
+        String code = LogicExport.exportBuildLogic(bp, "@unit");
+        if (code.isEmpty()) {
+            msg("导出失败：蓝图为空");
+            return;
+        }
+        msg("=== 逻辑代码 (复制到逻辑处理器) ===");
+        msg(code);
+        msg("=== 结束 ===");
+    }
+
+    /**
+     * 导出蓝图完整逻辑程序。
+     */
+    public void exportLogicFull(String name) {
+        Blueprint bp = planner.resolveBlueprint(name);
+        String code = LogicExport.exportFullProgram(bp, "@unit");
+        if (code.isEmpty()) {
+            msg("导出失败：蓝图为空");
+            return;
+        }
+        msg("=== 完整逻辑程序 ===");
+        msg(code);
+        msg("=== 结束 ===");
+    }
+
+    /**
+     * 导出蓝图可读文本。
+     */
+    public void exportReadable(String name) {
+        Blueprint bp = planner.resolveBlueprint(name);
+        String text = LogicExport.exportReadable(bp);
+        msg(text);
+    }
+
+    // 临时存储待执行的升级计划
+    private List<BuildPlan> pendingUpgradePlans = null;
 
     private void msg(String text) {
         System.out.println("[AutoPlanner] " + text);

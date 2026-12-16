@@ -13,9 +13,11 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 蓝图注册表与建造计算核心。
@@ -186,5 +188,158 @@ public class Planner {
 
     public void clearAllPending() {
         pending.clear();
+    }
+
+    /**
+     * 将蓝图旋转 90 度（顺时针）。
+     * 返回新的 Blueprint 实例，原蓝图不变。
+     */
+    public Blueprint rotateBlueprint(Blueprint bp, int times) {
+        if (bp == null || times % 4 == 0) {
+            return bp;
+        }
+        times = ((times % 4) + 4) % 4;
+        List<Blueprint.Entry> entries = new ArrayList<Blueprint.Entry>();
+        int w = bp.width();
+        int h = bp.height();
+        for (Blueprint.Entry e : bp.entries()) {
+            int dx = e.dx;
+            int dy = e.dy;
+            int rot = e.rotation;
+            for (int i = 0; i < times; i++) {
+                // 90度旋转: (x, y) -> (y, w-1-x)
+                int ndx = dy;
+                int ndy = w - 1 - dx;
+                dx = ndx;
+                dy = ndy;
+                rot = (rot + 1) % 4;
+            }
+            entries.add(new Blueprint.Entry(dx, dy, e.blockId, rot));
+        }
+        int newW = (times % 2 == 0) ? w : h;
+        int newH = (times % 2 == 0) ? h : w;
+        return new Blueprint(bp.name() + "_rot" + times, newW, newH, entries);
+    }
+
+    /**
+     * 镜像蓝图（水平/垂直）。
+     */
+    public Blueprint mirrorBlueprint(Blueprint bp, boolean horizontal, boolean vertical) {
+        if (bp == null || (!horizontal && !vertical)) {
+            return bp;
+        }
+        List<Blueprint.Entry> entries = new ArrayList<Blueprint.Entry>();
+        int w = bp.width();
+        int h = bp.height();
+        for (Blueprint.Entry e : bp.entries()) {
+            int dx = e.dx;
+            int dy = e.dy;
+            int rot = e.rotation;
+            if (horizontal) {
+                dx = w - 1 - dx;
+                // 水平镜像需要调整旋转：0<->0, 1<->3, 2<->2, 3<->1
+                rot = (rot == 1 || rot == 3) ? (4 - rot) : rot;
+            }
+            if (vertical) {
+                dy = h - 1 - dy;
+                // 垂直镜像：0<->2, 1<->1, 2<->0, 3<->3
+                rot = (rot == 0 || rot == 2) ? (2 - rot) : rot;
+            }
+            entries.add(new Blueprint.Entry(dx, dy, e.blockId, rot));
+        }
+        String suffix = (horizontal ? "_h" : "") + (vertical ? "_v" : "");
+        return new Blueprint(bp.name() + suffix, w, h, entries);
+    }
+
+    /**
+     * 拓扑排序建造顺序：按依赖关系排序（如传送带需先于分拣器、核心需先于周围建筑等）。
+     * 这里实现简单的启发式：按方块类型优先级排序（核心 > 发电 > 传送带 > 生产 > 防御 > 其他）。
+     * 更完整的实现可构建依赖图（通过相邻格子推断输入输出关系）。
+     */
+    public List<BuildPlan> optimizeBuildOrder(List<BuildPlan> plans) {
+        if (plans == null || plans.isEmpty()) {
+            return new ArrayList<BuildPlan>();
+        }
+        List<BuildPlan> result = new ArrayList<BuildPlan>(plans);
+        result.sort((a, b) -> {
+            int pa = priority(a.blockId);
+            int pb = priority(b.blockId);
+            if (pa != pb) {
+                return Integer.compare(pa, pb); // 优先级高的先建
+            }
+            // 同优先级按距离原点排序
+            return Integer.compare(a.x * a.x + a.y * a.y, b.x * b.x + b.y * b.y);
+        });
+        return result;
+    }
+
+    private int priority(String blockId) {
+        if (blockId == null) {
+            return 100;
+        }
+        String id = blockId.toLowerCase();
+        // 核心/指挥中心最优先
+        if (id.contains("core") || id.contains("command")) {
+            return 0;
+        }
+        // 发电
+        if (id.contains("generator") || id.contains("reactor") || id.contains("solar") || id.contains("panel")) {
+            return 10;
+        }
+        // 资源/钻机
+        if (id.contains("drill") || id.contains("extractor") || id.contains("pump")) {
+            return 20;
+        }
+        // 传送带/路由
+        if (id.contains("conveyor") || id.contains("router") || id.contains("junction") || id.contains("bridge")) {
+            return 30;
+        }
+        // 存储
+        if (id.contains("vault") || id.contains("container") || id.contains("storage")) {
+            return 40;
+        }
+        // 生产/工厂
+        if (id.contains("factory") || id.contains("assembler") || id.contains("fabricator") || id.contains("smelter")
+                || id.contains("foundry") || id.contains("constructor") || id.contains("crafter")) {
+            return 50;
+        }
+        // 防御
+        if (id.contains("turret") || id.contains("wall") || id.contains("mend") || id.contains("shield")
+                || id.contains("force")) {
+            return 60;
+        }
+        // 单位工厂
+        if (id.contains("factory") && (id.contains("unit") || id.contains("mech") || id.contains("air"))) {
+            return 70;
+        }
+        return 100;
+    }
+
+    /**
+     * 筛选可建造单元（具有构造能力且同阵营）。
+     */
+    public java.util.List<mindustry.entities.units.Unit> findConstructors(mindustry.world.Tile target) {
+        java.util.List<mindustry.entities.units.Unit> builders = new java.util.ArrayList<mindustry.entities.units.Unit>();
+        try {
+            for (mindustry.entities.units.Unit unit : Vars.world.units) {
+                if (unit == null || unit.team == null) {
+                    continue;
+                }
+                if (Vars.player == null || unit.team != Vars.player.team) {
+                    continue;
+                }
+                // 检查单元类型是否可建造
+                if (unit.type != null && unit.type.construct) {
+                    builders.add(unit);
+                }
+            }
+            // 按距离目标排序
+            float tx = target.x * Vars.tilesize;
+            float ty = target.y * Vars.tilesize;
+            builders.sort((u1, u2) -> Float.compare(u1.dst(tx, ty), u2.dst(tx, ty)));
+        } catch (Throwable t) {
+            System.err.println("[AutoPlanner] 筛选建造单元失败: " + t.getMessage());
+        }
+        return builders;
     }
 }

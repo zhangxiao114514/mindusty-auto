@@ -48,6 +48,8 @@ public class BuildQueue {
         if (anchor == null || blueprint == null) {
             return;
         }
+        // 先收集所有计划，再按优先级排序
+        List<BuildPlan> plans = new ArrayList<BuildPlan>();
         for (Blueprint.Entry e : blueprint.entries()) {
             int x = anchor.x + e.dx;
             int y = anchor.y + e.dy;
@@ -61,11 +63,17 @@ public class BuildQueue {
             }
             Block current = tile.block;
             if (current != null && current != mindustry.content.Blocks.air) {
-                continue; // 被占用，跳过（可在此处改为拆除后再建）
+                continue;
             }
-            queue.addLast(new BuildPlan(x, y, e.blockId, e.rotation));
+            plans.add(new BuildPlan(x, y, e.blockId, e.rotation));
+        }
+        // 优化建造顺序
+        plans = planner.optimizeBuildOrder(plans);
+        for (BuildPlan p : plans) {
+            String k = p.x + "," + p.y;
+            queue.addLast(p);
             placed.add(k);
-            planner.markPending(x, y);
+            planner.markPending(p.x, p.y);
         }
     }
 
@@ -76,6 +84,8 @@ public class BuildQueue {
         if (plans == null) {
             return;
         }
+        // 优化建造顺序
+        plans = new ArrayList<BuildPlan>(planner.optimizeBuildOrder(plans));
         for (BuildPlan p : plans) {
             String k = p.x + "," + p.y;
             if (placed.contains(k)) {
@@ -223,29 +233,8 @@ public class BuildQueue {
     }
 
     private Unit nearestConstructor(Tile tile) {
-        Unit nearest = null;
-        float best = Float.MAX_VALUE;
-        float wx = tile.x * Vars.tilesize;
-        float wy = tile.y * Vars.tilesize;
-        try {
-            for (Unit unit : Vars.world.units) { // 版本敏感：Units 遍历方式可能不同
-                if (unit == null || unit.team == null) {
-                    continue;
-                }
-                // 只派遣玩家阵营的单元；若 Vars.player 为 null（服务器环境），则跳过单元派遣
-                if (Vars.player == null || unit.team != Vars.player.team) {
-                    continue;
-                }
-                // 可在此处追加过滤：仅派遣可建造的单元类型（unit.type.construct 等）
-                float d = unit.dst(wx, wy);
-                if (d < best) {
-                    best = d;
-                    nearest = unit;
-                }
-            }
-        } catch (Throwable t) {
-            System.err.println("[AutoPlanner] 遍历单元失败: " + t.getMessage());
-        }
-        return nearest;
+        // 使用 Planner 的筛选逻辑
+        java.util.List<mindustry.entities.units.Unit> builders = planner.findConstructors(tile);
+        return builders.isEmpty() ? null : builders.get(0);
     }
 }

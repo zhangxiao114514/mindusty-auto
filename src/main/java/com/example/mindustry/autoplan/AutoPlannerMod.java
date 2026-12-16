@@ -27,7 +27,7 @@ import mindustry.mod.Mod;
  */
 public class AutoPlannerMod extends Mod {
     public static final String MOD_ID = "autoplan";
-    public static final String VERSION = "1.0.0";
+    public static final String VERSION = "1.1.0";
 
     private final Planner planner = new Planner();
     private final BuildQueue buildQueue = new BuildQueue(planner);
@@ -126,12 +126,63 @@ public class AutoPlannerMod extends Mod {
             case "clear":
                 planTool.clear();
                 break;
+            case "undo":
+                planTool.undo();
+                break;
+            case "redo":
+                planTool.redo();
+                break;
             case "apply":
                 if (args.length < 2) {
-                    msg("用法: /ap apply <蓝图名称>");
+                    msg("用法: /ap apply <蓝图名称> [旋转次数] [h] [v]");
+                    msg("  旋转次数: 0-3 (90°/次)，h=水平镜像，v=垂直镜像");
                     return;
                 }
-                planTool.apply(args[1]);
+                int rotate = 0;
+                boolean h = false, v = false;
+                if (args.length >= 3) {
+                    try {
+                        rotate = Integer.parseInt(args[2]);
+                    } catch (NumberFormatException e) {
+                        // 可能是 h/v 标记
+                        for (int i = 2; i < args.length; i++) {
+                            if ("h".equalsIgnoreCase(args[i])) {
+                                h = true;
+                            } else if ("v".equalsIgnoreCase(args[i])) {
+                                v = true;
+                            } else {
+                                try {
+                                    rotate = Integer.parseInt(args[i]);
+                                } catch (NumberFormatException ignored) {
+                                }
+                            }
+                        }
+                    }
+                }
+                if (args.length >= 4) {
+                    for (int i = 3; i < args.length; i++) {
+                        if ("h".equalsIgnoreCase(args[i])) {
+                            h = true;
+                        } else if ("v".equalsIgnoreCase(args[i])) {
+                            v = true;
+                        }
+                    }
+                }
+                planTool.apply(args[1], rotate, h, v);
+                break;
+            case "cost":
+            case "estimate":
+                if (args.length < 2) {
+                    msg("用法: /ap cost <蓝图名称>");
+                    return;
+                }
+                planTool.estimateCost(args[1]);
+                break;
+            case "builders":
+                planTool.listBuilders();
+                break;
+            case "optimize":
+                planTool.optimizeQueue();
                 break;
             case "build":
                 buildQueue.start();
@@ -155,7 +206,11 @@ public class AutoPlannerMod extends Mod {
         msg("/ap sel <x1> <y1> <x2> <y2>  - 设置选区");
         msg("/ap save <名>   - 将选区内容保存为蓝图");
         msg("/ap load <名>   - 加载蓝图");
-        msg("/ap apply <名>  - 把蓝图排入自动建造队列");
+        msg("/ap apply <名> [旋转] [h] [v] - 排入队列(旋转0-3次,h水平镜像,v垂直镜像)");
+        msg("/ap undo/redo   - 撤销/重做选区");
+        msg("/ap cost <名>   - 预估蓝图造价");
+        msg("/ap builders    - 查看可用建造单元");
+        msg("/ap optimize    - 优化队列建造顺序");
         msg("/ap build       - 开始自动建造");
         msg("/ap queue       - 查看剩余队列");
         msg("/ap cancel      - 取消建造队列");

@@ -1,22 +1,30 @@
 package com.example.mindustry.autoplan.input;
 
+import com.example.mindustry.autoplan.io.ConfigIO;
 import com.example.mindustry.autoplan.io.LayoutIO;
+import com.example.mindustry.autoplan.io.SchematicIO;
 import com.example.mindustry.autoplan.planner.Blueprint;
+import com.example.mindustry.autoplan.planner.BuildPhases;
 import com.example.mindustry.autoplan.planner.BuildPlan;
 import com.example.mindustry.autoplan.planner.BuildQueue;
 import com.example.mindustry.autoplan.planner.Planner;
 import com.example.mindustry.autoplan.planner.Region;
 
 import mindustry.Vars;
+import mindustry.content.Blocks;
+import mindustry.type.Item;
 import mindustry.type.ItemStack;
+import mindustry.world.Tile;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 规划工具：管理选区、蓝图的保存/加载/列出，并把蓝图排入建造队列。
- * 新增：旋转/镜像、造价预估、撤销重做、建造单元查看。
+ * 新增：旋转/镜像、造价预估、撤销重做、建造单元查看、Schematic 导入导出、
+ * 图案填充、分阶段建造、资源检查模式、配置管理。
  */
 public class PlanTool {
     private final Planner planner;
@@ -30,6 +38,9 @@ public class PlanTool {
     // 撤销/重做栈
     private final List<SelectionState> undoStack = new ArrayList<SelectionState>();
     private final List<SelectionState> redoStack = new ArrayList<SelectionState>();
+
+    // 配置
+    private ConfigIO config;
 
     private static class SelectionState {
         final Integer x1, y1, x2, y2;
@@ -45,6 +56,19 @@ public class PlanTool {
     public PlanTool(Planner planner, BuildQueue queue) {
         this.planner = planner;
         this.queue = queue;
+        this.config = ConfigIO.load();
+    }
+
+    public ConfigIO getConfig() {
+        return config;
+    }
+
+    public void reloadConfig() {
+        config = ConfigIO.load();
+    }
+
+    public void saveConfig() {
+        config.save();
     }
 
     public void select(int x1, int y1, int x2, int y2) {
@@ -244,6 +268,256 @@ public class PlanTool {
         queue.cancel();
         queue.plan(optimized);
         msg("队列已优化，共 " + optimized.size() + " 项");
+    }
+
+    // ==================== Schematic 导入导出 ====================
+
+    /**
+     * 导出当前蓝图为原版 .msch 格式。
+     */
+    public void exportSchematic(String name) {
+        Blueprint bp = planner.resolveBlueprint(name);
+        SchematicIO.export(bp, planner);
+    }
+
+    /**
+     * 从 .msch 文件导入蓝图。
+     */
+    public void importSchematic(String name) {
+        Blueprint bp = SchematicIO.importSchematic(name, planner);
+        if (bp == null) {
+            msg("导入失败: " + name);
+            return;
+        }
+        planner.register(bp);
+        msg("Schematic 已导入为蓝图: " + bp.name() + " (" + bp.size() + " 个方块)");
+    }
+
+    /**
+     * 列出所有 .msch 文件。
+     */
+    public void listSchematics() {
+        String[] names = SchematicIO.listSchematics();
+        if (names.length == 0) {
+            msg("暂无 Schematic 文件");
+            return;
+        }
+        msg("Schematic 列表:");
+        for (String n : names) {
+            msg("  - " + n);
+        }
+    }
+
+    // ==================== 图案填充工具 ====================
+
+    /**
+     * 线性阵列：从起点沿方向重复放置方块。
+     * 用法示例: /ap fill line copper-wall 10 0 1 (每隔 1 格放 10 个)
+     */
+    public void fillLine(String blockId, int count, int dx, int dy, int spacing) {
+        if (!hasRegion()) {
+            msg("未设定选区，先用 /ap sel");
+            return;
+        }
+        Region region = getRegion();
+        TileAnchor anchor = region.centerTile();
+        if (anchor == null) {
+            msg("选区中心越界");
+            return;
+        }
+        try {
+            Block block = planner.resolveBlock(blockId);
+            if (block == null) {
+                msg("未知方块: " + blockId);
+                return;
+            }
+            List<BuildPlan> plans = new ArrayList<BuildPlan>();
+            for (int i = 0; i < count; i++) {
+                int x = anchor.tile.x + dx * i * spacing;
+                int y = anchor.tile.y + dy * i * spacing;
+                Tile tile = Vars.world.tile(x, y);
+                if (tile == null) continue;
+                if (tile.block != null && tile.block != mindustry.content.Blocks.air) continue;
+                plans.add(new BuildPlan(x, y, blockId, 0));
+            }
+            queue.plan(plans);
+            msg("线性阵列已生成: " + plans.size() + " 个 " + blockId);
+        } catch (Throwable t) {
+            msg("生成失败: " + t.getMessage());
+        }
+    }
+
+    /**
+     * 矩形填充：在选区内按间距网格放置方块。
+     */
+    public void fillRect(String blockId, int spacingX, int spacingY) {
+        if (!hasRegion()) {
+            msg("未设定选区，先用 /ap sel");
+            return;
+        }
+        Region region = getRegion();
+        try {
+            Block block = planner.resolveBlock(blockId);
+            if (block == null) {
+                msg("未知方块: " + blockId);
+                return;
+            }
+            List<BuildPlan> plans = new ArrayList<BuildPlan>();
+            for (int y = region.y1; y <= region.y2; y += spacingY) {
+                for (int x = region.x1; x <= region.x2; x += spacingX) {
+                    Tile tile = Vars.world.tile(x, y);
+                    if (tile == null) continue;
+                    if (tile.block != null && tile.block != mindustry.content.Blocks.air) continue;
+                    plans.add(new BuildPlan(x, y, blockId, 0));
+                }
+            }
+            queue.plan(plans);
+            msg("矩形填充已生成: " + plans.size() + " 个 " + blockId);
+        } catch (Throwable t) {
+            msg("生成失败: " + t.getMessage());
+        }
+    }
+
+    /**
+     * 圆形阵列：以选区中心为圆心，半径 radius，放置 count 个方块。
+     */
+    public void fillCircle(String blockId, int count, int radius) {
+        if (!hasRegion()) {
+            msg("未设定选区，先用 /ap sel");
+            return;
+        }
+        Region region = getRegion();
+        TileAnchor anchor = region.centerTile();
+        if (anchor == null) {
+            msg("选区中心越界");
+            return;
+        }
+        try {
+            Block block = planner.resolveBlock(blockId);
+            if (block == null) {
+                msg("未知方块: " + blockId);
+                return;
+            }
+            List<BuildPlan> plans = new ArrayList<BuildPlan>();
+            for (int i = 0; i < count; i++) {
+                double angle = 2 * Math.PI * i / count;
+                int x = anchor.tile.x + (int) Math.round(radius * Math.cos(angle));
+                int y = anchor.tile.y + (int) Math.round(radius * Math.sin(angle));
+                Tile tile = Vars.world.tile(x, y);
+                if (tile == null) continue;
+                if (tile.block != null && tile.block != mindustry.content.Blocks.air) continue;
+                plans.add(new BuildPlan(x, y, blockId, 0));
+            }
+            queue.plan(plans);
+            msg("圆形阵列已生成: " + plans.size() + " 个 " + blockId);
+        } catch (Throwable t) {
+            msg("生成失败: " + t.getMessage());
+        }
+    }
+
+    // ==================== 分阶段建造 ====================
+
+    /**
+     * 以分阶段模式应用蓝图。
+     */
+    public void applyPhased(String name, int rotateTimes, boolean mirrorH, boolean mirrorV) {
+        Blueprint bp = planner.resolveBlueprint(name);
+        if (rotateTimes != 0) {
+            bp = planner.rotateBlueprint(bp, rotateTimes);
+        }
+        if (mirrorH || mirrorV) {
+            bp = planner.mirrorBlueprint(bp, mirrorH, mirrorV);
+        }
+        Region region = getRegion();
+        TileAnchor anchor = (region != null) ? region.centerTile() : null;
+        if (anchor == null) {
+            msg("未设定选区，无法确定锚点；先用 /ap sel 设定选区");
+            return;
+        }
+        queue.planPhased(anchor.tile, bp);
+        BuildPhases phases = queue.getBuildPhases();
+        msg("分阶段建造已启动: " + bp.name() + "，共 " + phases.totalPhases() + " 个阶段");
+        for (int i = 0; i < phases.totalPhases(); i++) {
+            msg("  " + phases.phaseDescription(i));
+        }
+    }
+
+    /**
+     * 查看当前分阶段进度。
+     */
+    public void phaseStatus() {
+        if (!queue.isPhaseMode() || queue.getBuildPhases() == null) {
+            msg("当前非分阶段模式");
+            return;
+        }
+        BuildPhases phases = queue.getBuildPhases();
+        msg("阶段进度: " + (phases.currentPhase() + 1) + "/" + phases.totalPhases());
+        msg("  当前: " + phases.phaseDescription(phases.currentPhase()));
+        msg("  剩余: " + phases.remainingInCurrentPhase() + " 项 (总计 " + phases.totalRemaining() + ")");
+    }
+
+    // ==================== 资源检查模式 ====================
+
+    /**
+     * 切换资源检查模式（仅在材料充足时建造）。
+     */
+    public void toggleResourceCheck() {
+        config.resourceCheckMode = !config.resourceCheckMode;
+        config.save();
+        msg("资源检查模式: " + (config.resourceCheckMode ? "开启" : "关闭"));
+    }
+
+    /**
+     * 检查当前库存是否满足蓝图造价。
+     */
+    public void checkResources(String name) {
+        Blueprint bp = planner.resolveBlueprint(name);
+        List<ItemStack> cost = planner.totalCost(bp);
+        if (cost.isEmpty()) {
+            msg("蓝图无造价或为空");
+            return;
+        }
+        msg("资源检查: " + name);
+        boolean allOk = true;
+        for (ItemStack need : cost) {
+            Item item = need.item;
+            int have = 0;
+            try {
+                have = Vars.player.team.core().items.get(item); // 版本敏感
+            } catch (Throwable t) {
+                have = -1;
+            }
+            boolean ok = have >= need.amount;
+            allOk = allOk && ok;
+            msg("  " + item.name + ": 需要 " + need.amount + " / 拥有 " + (have >= 0 ? have : "?") + (ok ? " ✓" : " ✗"));
+        }
+        msg(allOk ? "§a材料充足，可开始建造" : "§c材料不足，需补给");
+    }
+
+    // ==================== 配置管理 ====================
+
+    /**
+     * 显示当前配置。
+     */
+    public void showConfig() {
+        msg("=== 当前配置 ===");
+        msg("幽灵颜色: R=" + config.ghostR + " G=" + config.ghostG + " B=" + config.ghostB + " A=" + config.ghostA);
+        msg("资源检查模式: " + (config.resourceCheckMode ? "开启" : "关闭"));
+        msg("每目标最大建造单元: " + config.maxBuildersPerTile);
+        msg("自动优化队列: " + (config.autoOptimizeQueue ? "开启" : "关闭"));
+        msg("默认分阶段模式: " + (config.phaseModeDefault ? "开启" : "关闭"));
+    }
+
+    /**
+     * 设置幽灵颜色。
+     */
+    public void setGhostColor(float r, float g, float b, float a) {
+        config.ghostR = Math.max(0, Math.min(1, r));
+        config.ghostG = Math.max(0, Math.min(1, g));
+        config.ghostB = Math.max(0, Math.min(1, b));
+        config.ghostA = Math.max(0, Math.min(1, a));
+        config.save();
+        msg("幽灵颜色已设置: R=" + config.ghostR + " G=" + config.ghostG + " B=" + config.ghostB + " A=" + config.ghostA);
     }
 
     private void msg(String text) {

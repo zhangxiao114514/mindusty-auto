@@ -1,6 +1,7 @@
 package com.example.mindustry.autoplan;
 
 import com.example.mindustry.autoplan.input.PlanTool;
+import com.example.mindustry.autoplan.io.ConfigIO;
 import com.example.mindustry.autoplan.io.LayoutIO;
 import com.example.mindustry.autoplan.planner.Blueprint;
 import com.example.mindustry.autoplan.planner.BuildQueue;
@@ -27,7 +28,7 @@ import mindustry.mod.Mod;
  */
 public class AutoPlannerMod extends Mod {
     public static final String MOD_ID = "autoplan";
-    public static final String VERSION = "1.1.0";
+    public static final String VERSION = "1.2.0";
 
     private final Planner planner = new Planner();
     private final BuildQueue buildQueue = new BuildQueue(planner);
@@ -47,6 +48,9 @@ public class AutoPlannerMod extends Mod {
             }
         }
         System.out.println("[AutoPlanner] 已注册 " + planner.blueprintCount() + " 张蓝图");
+
+        // 应用配置到幽灵渲染器
+        planTool.getConfig().applyToGhostRenderer(ghostRenderer);
 
         // 每帧绘制幽灵预览
         Events.on(EventType.Draw.class, ev -> {
@@ -138,37 +142,19 @@ public class AutoPlannerMod extends Mod {
                     msg("  旋转次数: 0-3 (90°/次)，h=水平镜像，v=垂直镜像");
                     return;
                 }
-                int rotate = 0;
-                boolean h = false, v = false;
-                if (args.length >= 3) {
-                    try {
-                        rotate = Integer.parseInt(args[2]);
-                    } catch (NumberFormatException e) {
-                        // 可能是 h/v 标记
-                        for (int i = 2; i < args.length; i++) {
-                            if ("h".equalsIgnoreCase(args[i])) {
-                                h = true;
-                            } else if ("v".equalsIgnoreCase(args[i])) {
-                                v = true;
-                            } else {
-                                try {
-                                    rotate = Integer.parseInt(args[i]);
-                                } catch (NumberFormatException ignored) {
-                                }
-                            }
-                        }
-                    }
+                parseApplyArgs(args, false);
+                break;
+            case "applyphased":
+            case "applyphase":
+                if (args.length < 2) {
+                    msg("用法: /ap applyphased <蓝图名称> [旋转次数] [h] [v]");
+                    msg("  分阶段建造：按优先级分组依次完成");
+                    return;
                 }
-                if (args.length >= 4) {
-                    for (int i = 3; i < args.length; i++) {
-                        if ("h".equalsIgnoreCase(args[i])) {
-                            h = true;
-                        } else if ("v".equalsIgnoreCase(args[i])) {
-                            v = true;
-                        }
-                    }
-                }
-                planTool.apply(args[1], rotate, h, v);
+                parseApplyArgs(args, true);
+                break;
+            case "phase":
+                planTool.phaseStatus();
                 break;
             case "cost":
             case "estimate":
@@ -196,8 +182,146 @@ public class AutoPlannerMod extends Mod {
                 buildQueue.cancel();
                 msg("§c已取消建造队列");
                 break;
+            // ===== Schematic =====
+            case "export":
+                if (args.length < 2) {
+                    msg("用法: /ap export <蓝图名称>");
+                    return;
+                }
+                planTool.exportSchematic(args[1]);
+                break;
+            case "import":
+                if (args.length < 2) {
+                    msg("用法: /ap import <文件名>");
+                    return;
+                }
+                planTool.importSchematic(args[1]);
+                break;
+            case "schematics":
+            case "schematiclist":
+                planTool.listSchematics();
+                break;
+            // ===== 图案填充 =====
+            case "fill":
+                if (args.length < 2) {
+                    msg("用法: /ap fill line|rect|circle <参数...>");
+                    msg("  line <方块> <数量> <dx> <dy> <间距>");
+                    msg("  rect <方块> <间距X> <间距Y>");
+                    msg("  circle <方块> <数量> <半径>");
+                    return;
+                }
+                handleFill(args);
+                break;
+            // ===== 资源检查 =====
+            case "resources":
+            case "rescheck":
+                if (args.length < 2) {
+                    msg("用法: /ap resources <蓝图名称>");
+                    return;
+                }
+                planTool.checkResources(args[1]);
+                break;
+            case "reschecktoggle":
+                planTool.toggleResourceCheck();
+                break;
+            // ===== 配置 =====
+            case "config":
+                planTool.showConfig();
+                break;
+            case "ghostcolor":
+                if (args.length < 5) {
+                    msg("用法: /ap ghostcolor <r> <g> <b> <a> (0.0-1.0)");
+                    return;
+                }
+                try {
+                    float r = Float.parseFloat(args[1]);
+                    float g = Float.parseFloat(args[2]);
+                    float b = Float.parseFloat(args[3]);
+                    float a = Float.parseFloat(args[4]);
+                    planTool.setGhostColor(r, g, b, a);
+                } catch (NumberFormatException e) {
+                    msg("§c颜色值必须为 0.0-1.0 的数字");
+                }
+                break;
             default:
                 msg("§c未知子指令，输入 /ap help 查看帮助");
+        }
+    }
+
+    private void parseApplyArgs(String[] args, boolean phased) {
+        int rotate = 0;
+        boolean h = false, v = false;
+        if (args.length >= 3) {
+            try {
+                rotate = Integer.parseInt(args[2]);
+            } catch (NumberFormatException e) {
+                for (int i = 2; i < args.length; i++) {
+                    if ("h".equalsIgnoreCase(args[i])) {
+                        h = true;
+                    } else if ("v".equalsIgnoreCase(args[i])) {
+                        v = true;
+                    } else {
+                        try {
+                            rotate = Integer.parseInt(args[i]);
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+            }
+        }
+        if (args.length >= 4) {
+            for (int i = 3; i < args.length; i++) {
+                if ("h".equalsIgnoreCase(args[i])) {
+                    h = true;
+                } else if ("v".equalsIgnoreCase(args[i])) {
+                    v = true;
+                }
+            }
+        }
+        if (phased) {
+            planTool.applyPhased(args[1], rotate, h, v);
+        } else {
+            planTool.apply(args[1], rotate, h, v);
+        }
+    }
+
+    private void handleFill(String[] args) {
+        String type = args[1].toLowerCase();
+        try {
+            if ("line".equals(type)) {
+                if (args.length < 7) {
+                    msg("用法: /ap fill line <方块> <数量> <dx> <dy> <间距>");
+                    return;
+                }
+                String block = args[2];
+                int count = Integer.parseInt(args[3]);
+                int dx = Integer.parseInt(args[4]);
+                int dy = Integer.parseInt(args[5]);
+                int spacing = Integer.parseInt(args[6]);
+                planTool.fillLine(block, count, dx, dy, spacing);
+            } else if ("rect".equals(type)) {
+                if (args.length < 5) {
+                    msg("用法: /ap fill rect <方块> <间距X> <间距Y>");
+                    return;
+                }
+                String block = args[2];
+                int sx = Integer.parseInt(args[3]);
+                int sy = Integer.parseInt(args[4]);
+                planTool.fillRect(block, sx, sy);
+            } else if ("circle".equals(type)) {
+                if (args.length < 5) {
+                    msg("用法: /ap fill circle <方块> <数量> <半径>");
+                    return;
+                }
+                String block = args[2];
+                int count = Integer.parseInt(args[3]);
+                int radius = Integer.parseInt(args[4]);
+                planTool.fillCircle(block, count, radius);
+            } else {
+                msg("§c未知填充类型: " + type + " (支持: line, rect, circle)");
+            }
+        } catch (NumberFormatException e) {
+            msg("§c数字参数格式错误");
         }
     }
 
@@ -207,16 +331,36 @@ public class AutoPlannerMod extends Mod {
         msg("/ap save <名>   - 将选区内容保存为蓝图");
         msg("/ap load <名>   - 加载蓝图");
         msg("/ap apply <名> [旋转] [h] [v] - 排入队列(旋转0-3次,h水平镜像,v垂直镜像)");
+        msg("/ap applyphased <名> [旋转] [h] [v] - 分阶段建造");
         msg("/ap undo/redo   - 撤销/重做选区");
         msg("/ap cost <名>   - 预估蓝图造价");
         msg("/ap builders    - 查看可用建造单元");
         msg("/ap optimize    - 优化队列建造顺序");
+        msg("/ap phase       - 查看分阶段进度");
         msg("/ap build       - 开始自动建造");
         msg("/ap queue       - 查看剩余队列");
         msg("/ap cancel      - 取消建造队列");
         msg("/ap toggle      - 开关幽灵预览");
         msg("/ap list        - 列出已保存蓝图");
         msg("/ap clear       - 清空选区");
+        msg("");
+        msg("§e=== Schematic 导入导出 ===");
+        msg("/ap export <名>       - 导出为 .msch 格式");
+        msg("/ap import <文件名>   - 从 .msch 导入");
+        msg("/ap schematics        - 列出 Schematic 文件");
+        msg("");
+        msg("§e=== 图案填充 ===");
+        msg("/ap fill line <方块> <数量> <dx> <dy> <间距> - 线性阵列");
+        msg("/ap fill rect <方块> <间距X> <间距Y>     - 矩形网格填充");
+        msg("/ap fill circle <方块> <数量> <半径>     - 圆形阵列");
+        msg("");
+        msg("§e=== 资源检查 ===");
+        msg("/ap resources <名>    - 检查材料是否充足");
+        msg("/ap reschecktoggle    - 切换资源检查模式");
+        msg("");
+        msg("§e=== 配置 ===");
+        msg("/ap config           - 显示当前配置");
+        msg("/ap ghostcolor <r> <g> <b> <a> - 设置幽灵颜色 (0.0-1.0)");
     }
 
     private void msg(String text) {

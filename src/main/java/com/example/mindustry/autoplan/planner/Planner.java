@@ -316,6 +316,43 @@ public class Planner {
     }
 
     /**
+     * 静态版本供 BuildPhases 使用。
+     */
+    public static int priorityStatic(String blockId) {
+        if (blockId == null) {
+            return 100;
+        }
+        String id = blockId.toLowerCase();
+        if (id.contains("core") || id.contains("command")) {
+            return 0;
+        }
+        if (id.contains("generator") || id.contains("reactor") || id.contains("solar") || id.contains("panel")) {
+            return 10;
+        }
+        if (id.contains("drill") || id.contains("extractor") || id.contains("pump")) {
+            return 20;
+        }
+        if (id.contains("conveyor") || id.contains("router") || id.contains("junction") || id.contains("bridge")) {
+            return 30;
+        }
+        if (id.contains("vault") || id.contains("container") || id.contains("storage")) {
+            return 40;
+        }
+        if (id.contains("factory") || id.contains("assembler") || id.contains("fabricator") || id.contains("smelter")
+                || id.contains("foundry") || id.contains("constructor") || id.contains("crafter")) {
+            return 50;
+        }
+        if (id.contains("turret") || id.contains("wall") || id.contains("mend") || id.contains("shield")
+                || id.contains("force")) {
+            return 60;
+        }
+        if (id.contains("factory") && (id.contains("unit") || id.contains("mech") || id.contains("air"))) {
+            return 70;
+        }
+        return 100;
+    }
+
+    /**
      * 筛选可建造单元（具有构造能力且同阵营）。
      */
     public java.util.List<mindustry.entities.units.Unit> findConstructors(mindustry.world.Tile target) {
@@ -341,5 +378,36 @@ public class Planner {
             System.err.println("[AutoPlanner] 筛选建造单元失败: " + t.getMessage());
         }
         return builders;
+    }
+
+    /**
+     * 将蓝图按优先级分阶段（相同优先级为一阶段）。
+     * 返回 List<List<BuildPlan>>，每个内层列表为一阶段，按顺序依次建造。
+     */
+    public List<List<BuildPlan>> splitIntoPhases(Blueprint bp, mindustry.world.Tile anchor) {
+        if (bp == null || anchor == null) {
+            return new ArrayList<List<BuildPlan>>();
+        }
+        List<BuildPlan> allPlans = new ArrayList<BuildPlan>();
+        for (Blueprint.Entry e : bp.entries()) {
+            int x = anchor.x + e.dx;
+            int y = anchor.y + e.dy;
+            allPlans.add(new BuildPlan(x, y, e.blockId, e.rotation));
+        }
+        // 按优先级分组
+        Map<Integer, List<BuildPlan>> groups = new LinkedHashMap<Integer, List<BuildPlan>>();
+        for (BuildPlan p : allPlans) {
+            int pri = priority(p.blockId);
+            if (!groups.containsKey(pri)) {
+                groups.put(pri, new ArrayList<BuildPlan>());
+            }
+            groups.get(pri).add(p);
+        }
+        // 转为 List<List<BuildPlan>>，按优先级从低到高
+        List<List<BuildPlan>> phases = new ArrayList<List<BuildPlan>>();
+        for (Map.Entry<Integer, List<BuildPlan>> entry : groups.entrySet()) {
+            phases.add(entry.getValue());
+        }
+        return phases;
     }
 }
